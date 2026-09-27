@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 from pathlib import Path
 
 from rpacore import ProcessContext, Step, SystemException, resolve_config_path
@@ -29,15 +31,16 @@ class ReadReportFile(Step):
             path = Path(file_path)
 
         try:
-            with path.open("r", encoding="utf-8", newline="") as handle:
-                rows = list(csv.DictReader(handle))
-        except OSError as exc:
+            source_bytes = path.read_bytes()
+            rows = list(csv.DictReader(io.StringIO(source_bytes.decode("utf-8"), newline="")))
+        except (OSError, UnicodeError) as exc:
             raise SystemException(
                 f"Unable to read report file {path}: {exc}",
                 action=self.name,
             ) from exc
 
         ctx.state["report_file"] = str(path)
+        ctx.state["source_sha256"] = hashlib.sha256(source_bytes).hexdigest()
         ctx.state["report_rows"] = rows
         ctx.state["report_columns"] = list(rows[0].keys()) if rows else []
         ctx.transaction.metadata["source_file"] = path.name

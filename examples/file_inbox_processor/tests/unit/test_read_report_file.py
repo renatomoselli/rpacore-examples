@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import pytest
 
 from rpacore import Engine, ProcessContext, Status, Transaction
@@ -39,6 +40,7 @@ def test_reads_valid_csv(tmp_path):
     assert tx.state["report_rows"][0]["branch_id"] == "101"
     assert tx.state["report_columns"] == ["branch_id", "date", "revenue", "headcount"]
     assert tx.state["report_file"] == str(csv_file)
+    assert tx.state["source_sha256"] == hashlib.sha256(csv_file.read_bytes()).hexdigest()
 
 
 def test_relative_file_path_is_resolved_under_inbox(tmp_path):

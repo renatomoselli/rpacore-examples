@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
-from rpacore import ProcessContext, Step, Status, SystemException, resolve_config_path
+from rpacore import BusinessException, ProcessContext, Step, Status, SystemException, resolve_config_path
 
 
 class MoveFile(Step):
@@ -44,7 +45,25 @@ class MoveFile(Step):
         dst = dst_dir / src.name
 
         try:
-            shutil.move(str(src), str(dst))
+            source_sha256 = hashlib.sha256(src.read_bytes()).hexdigest()
+            expected_sha256 = ctx.optional_state("source_sha256", str, "", action=self.name)
+            if expected_sha256 and source_sha256 != expected_sha256:
+                raise SystemException("Source file changed after it was read", action=self.name)
+            if dst.exists() or dst.is_symlink():
+                if (
+                    ctx.optional_state("duplicate_input", bool, False, action=self.name)
+                    and not dst.is_symlink()
+                    and hashlib.sha256(dst.read_bytes()).hexdigest() == source_sha256
+                ):
+                    src.unlink()
+                else:
+                    raise BusinessException(
+                        f"Archive filename collision: {src.name}",
+                        action=self.name,
+                        halts_remaining_steps=True,
+                    )
+            else:
+                shutil.move(str(src), str(dst))
         except OSError as exc:
             raise SystemException(f"Unable to move {src} to {dst}: {exc}", action=self.name) from exc
 

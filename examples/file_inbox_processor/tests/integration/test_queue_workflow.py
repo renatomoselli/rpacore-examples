@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime, timedelta, timezone
+import hashlib
 from pathlib import Path
 import sqlite3
 from threading import Event
@@ -25,6 +26,7 @@ from rpacore import (
 
 from main import _move_failed_file_safely, build_transaction, scan_inbox
 from steps.append_to_master import AppendToMaster
+from steps.move_file import MoveFile
 from steps.read_report_file import ReadReportFile
 
 
@@ -95,6 +97,7 @@ def test_queue_workflow_processes_valid_files_and_moves_invalid_file(tmp_path):
             "revenue": "12450.75",
             "headcount": "23",
             "source_file": "valid.csv",
+            "source_sha256": hashlib.sha256((done / "valid.csv").read_bytes()).hexdigest(),
             "revenue_per_headcount": "541.34",
         }
     ]
@@ -194,10 +197,11 @@ def test_path_traversal_fails_before_business_validation(tmp_path):
     assert outside_file.exists()
 
 
-def test_master_append_is_idempotent_by_source_file(tmp_path):
+def test_master_append_is_idempotent_for_same_source_digest(tmp_path):
     master_csv = tmp_path / "master.csv"
     state = {
         "report_file": str(tmp_path / "valid.csv"),
+        "source_sha256": "a" * 64,
         "processed_report": {
             "branch_id": 101,
             "date": "2024-03-01",
@@ -322,10 +326,8 @@ def test_main_moves_terminal_business_failure_to_failed(tmp_path, monkeypatch):
     failed = tmp_path / "failed"
     inbox.mkdir()
     source = inbox / "invalid.csv"
-    source.write_text(
-        "branch_id,date,revenue,headcount\n101,2024-03-01,12450.75,0\n",
-        encoding="utf-8",
-    )
+    failed_bytes = b"branch_id,date,revenue,headcount\n101,2024-03-01,12450.75,0\n"
+    source.write_bytes(failed_bytes)
     config = {
         "max_retries": 0,
         "log_level": "WARNING",
@@ -351,7 +353,161 @@ def test_main_moves_terminal_business_failure_to_failed(tmp_path, monkeypatch):
     assert item.status == QueueStatus.FAILED
     assert not source.exists()
     assert not (done / source.name).exists()
-    assert (failed / source.name).exists()
+    assert (failed / source.name).read_bytes() == failed_bytes
+
+    replacement = b"branch_id,date,revenue,headcount\n101,2024-03-01,12450.75,2\n"
+    source.write_bytes(replacement)
+    original_move = MoveFile.execute
+    original_loop = file_inbox_main.run_queue_loop
+    stop = Event()
+
+    def fail_move(self, ctx):
+        raise SystemException("injected transient move failure", action=self.name)
+
+    def run_one_item(*args, **kwargs):
+        return original_loop(
+            *args, **kwargs, stop_event=stop, after_item=lambda *_args: stop.set()
+        )
+
+    monkeypatch.setattr(MoveFile, "execute", fail_move)
+    monkeypatch.setattr(file_inbox_main, "run_queue_loop", run_one_item)
+    file_inbox_main.main()
+
+    items = SqliteQueue(config["queue"]).list_items()
+    assert len(items) == 2
+    assert sum(item.status == QueueStatus.FAILED for item in items) == 1
+    assert sum(item.status == QueueStatus.PENDING for item in items) == 1
+    assert source.read_bytes() == replacement
+    assert (failed / source.name).read_bytes() == failed_bytes
+
+    claimed = SqliteQueue(config["queue"]).next_item("other-worker")
+    assert claimed is not None
+    assert claimed.status == QueueStatus.IN_PROGRESS
+    monkeypatch.setattr(MoveFile, "execute", original_move)
+    monkeypatch.setattr(file_inbox_main, "run_queue_loop", original_loop)
+    file_inbox_main.main()
+    assert SqliteQueue(config["queue"]).get_item(claimed.id).status == QueueStatus.IN_PROGRESS
+    assert source.read_bytes() == replacement
+    assert (failed / source.name).read_bytes() == failed_bytes
+
+
+def test_changed_same_name_fails_without_losing_either_input(tmp_path, monkeypatch):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    source = inbox / "branch.csv"
+    first_bytes = b"branch_id,date,revenue,headcount\n101,2024-03-01,100.00,2\n"
+    changed_bytes = b"branch_id,date,revenue,headcount\n101,2024-03-01,9999.00,2\n"
+    source.write_bytes(first_bytes)
+    config = {
+        "max_retries": 0,
+        "log_level": "WARNING",
+        "log_format": "text",
+        "transaction_db_path": str(tmp_path / "rpacore.db"),
+        "inbox_dir": str(inbox),
+        "done_dir": str(tmp_path / "done"),
+        "failed_dir": str(tmp_path / "failed"),
+        "master_csv": str(tmp_path / "output" / "master.csv"),
+        "queue": {
+            "db_path": str(tmp_path / "queue.db"),
+            "lease_timeout": 30,
+            "max_retries": 0,
+        },
+    }
+    monkeypatch.setattr(file_inbox_main, "_load_example_config", lambda: config)
+    monkeypatch.setattr(file_inbox_main, "configure_logger", lambda **_kwargs: file_inbox_main.logger)
+
+    file_inbox_main.main()
+    master = Path(config["master_csv"])
+    archive = Path(config["done_dir"]) / source.name
+    first_master = master.read_bytes()
+    assert archive.read_bytes() == first_bytes
+
+    source.write_bytes(changed_bytes)
+    file_inbox_main.main()
+
+    items = SqliteQueue(config["queue"]).list_items()
+    assert len(items) == 2
+    assert sum(item.status == QueueStatus.SUCCESSFUL for item in items) == 1
+    assert sum(item.status == QueueStatus.FAILED for item in items) == 1
+    assert master.read_bytes() == first_master
+    assert archive.read_bytes() == first_bytes
+    assert (Path(config["failed_dir"]) / source.name).read_bytes() == changed_bytes
+
+    source.write_bytes(first_bytes)
+    file_inbox_main.main()
+    items = SqliteQueue(config["queue"]).list_items()
+    assert len(items) == 3
+    assert sum(item.status == QueueStatus.SUCCESSFUL for item in items) == 2
+    assert master.read_bytes() == first_master
+    assert archive.read_bytes() == first_bytes
+    assert not source.exists()
+    assert (Path(config["failed_dir"]) / source.name).read_bytes() == changed_bytes
+
+
+def test_failed_file_disposition_keeps_earlier_same_name(tmp_path):
+    inbox = tmp_path / "inbox"
+    failed = tmp_path / "failed"
+    inbox.mkdir()
+    failed.mkdir()
+    source = inbox / "invalid.csv"
+    source.write_bytes(b"new failed input")
+    (failed / source.name).write_bytes(b"earlier failed input")
+    item = QueueItem(reference="branch-report-invalid", payload={"file_path": str(source)})
+
+    _move_failed_file_safely(
+        item,
+        {"inbox_dir": str(inbox), "failed_dir": str(failed)},
+    )
+
+    assert (failed / source.name).read_bytes() == b"earlier failed input"
+    assert (failed / f"invalid.{item.id}.csv").read_bytes() == b"new failed input"
+    assert not source.exists()
+
+
+def test_retry_after_master_append_finishes_archive_without_duplicate(tmp_path, monkeypatch):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    source = inbox / "retry.csv"
+    source_bytes = b"branch_id,date,revenue,headcount\n101,2024-03-01,100.00,2\n"
+    source.write_bytes(source_bytes)
+    config = {
+        "max_retries": 0,
+        "transaction_db_path": str(tmp_path / "rpacore.db"),
+        "inbox_dir": str(inbox),
+        "done_dir": str(tmp_path / "done"),
+        "master_csv": str(tmp_path / "output" / "master.csv"),
+        "queue": {"db_path": str(tmp_path / "queue.db"), "lease_timeout": 30, "max_retries": 1},
+    }
+    queue = SqliteQueue(config["queue"])
+    item = QueueItem(reference="branch-report-retry", payload={"file_path": str(source)})
+    assert queue.add_once(item)
+    original_execute = MoveFile.execute
+
+    def fail_move(self, ctx):
+        raise SystemException("injected move failure", action=self.name)
+
+    monkeypatch.setattr(MoveFile, "execute", fail_move)
+    stop = Event()
+    run_queue_loop(
+        queue, Engine(max_retries=0), build_transaction, config, EnvCredentialProvider(),
+        worker_id="first", after_item=lambda *_args: stop.set(), stop_event=stop,
+        transaction_db_path=str(config["transaction_db_path"]),
+    )
+    assert queue.get_item(item.id).status == QueueStatus.PENDING
+    assert source.exists()
+    assert not (Path(config["done_dir"]) / source.name).exists()
+    master = Path(config["master_csv"])
+    first_master = master.read_bytes()
+
+    monkeypatch.setattr(MoveFile, "execute", original_execute)
+    run_queue_loop(
+        queue, Engine(max_retries=0), build_transaction, config, EnvCredentialProvider(),
+        worker_id="second", transaction_db_path=str(config["transaction_db_path"]),
+    )
+    assert queue.get_item(item.id).status == QueueStatus.SUCCESSFUL
+    assert master.read_bytes() == first_master
+    assert (Path(config["done_dir"]) / source.name).read_bytes() == source_bytes
+    assert not source.exists()
 
 
 def test_retry_resumes_same_bound_transaction_without_duplicate_append(tmp_path):

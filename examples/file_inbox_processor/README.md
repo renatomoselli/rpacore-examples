@@ -69,9 +69,11 @@ It skips files that already have pending or in-progress queue items, so a
 restart after scanning does not create duplicate active work.
 `run_queue_loop` claims each item atomically, runs the RPA Core transaction, and marks the queue item successful or failed.
 
-The RPA Core engine retries retryable `SystemException` failures within the transaction according to `max_retries`. The included configuration disables queue-level retries; if you enable them, a retryable source file remains in the inbox until the queue records a terminal outcome. After a queue run returns, terminally failed files are moved to `failed/` on a best-effort basis.
+The RPA Core engine retries retryable `SystemException` failures within the transaction according to `max_retries`. The included configuration disables queue-level retries. After engine retries are exhausted, a move error is terminal and the source is moved to `failed/` on a best-effort basis, even if its master row was already written. To finish that move after resolving the error, return the same CSV bytes to `inbox/` under the original filename and run again. If queue-level retries are enabled, the source remains in the inbox until the queue records a terminal outcome. Earlier failed items cannot dispose a newer file with the same name.
 
-Invalid business data raises `BusinessException`, skips downstream processing, and is not retried. The master CSV includes `source_file` and will not append the same source file twice.
+Invalid business data raises `BusinessException`, skips downstream processing, and is not retried. The master CSV records each source filename and the SHA-256 digest of the exact input bytes. Reappearing identical bytes are consumed without a second master row or archive overwrite. Changed bytes under a processed filename fail as a collision; the earlier master row and `done/` file remain intact, and the incoming file moves to `failed/`. If `failed/` already has that filename, the incoming file gets a queue-item ID suffix.
+
+An existing six-column master gains the digest column on its first new append. Earlier rows keep an empty digest because their original bytes cannot be verified; a same-name input for one of those rows fails for manual review. Finish writing each input file before it appears in `inbox/`; changing it while a run processes it is unsupported.
 
 ## Inspect Existing State
 

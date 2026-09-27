@@ -163,7 +163,13 @@ def _move_failed_file(item: QueueItem, config: dict) -> None:
 
     dst_dir = Path(failed_dir)
     dst_dir.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src), str(dst_dir / src.name))
+    dst = dst_dir / src.name
+    if dst.exists() or dst.is_symlink():
+        dst = dst_dir / f"{src.stem}.{item.id}{src.suffix}"
+    if dst.exists() or dst.is_symlink():
+        logger.warning("Cannot move failed file: destination already exists for queue item %s", item.id)
+        return
+    shutil.move(str(src), str(dst))
 
 
 def _move_failed_file_safely(item: QueueItem, config: dict) -> None:
@@ -187,6 +193,7 @@ def main() -> None:
     queue = SqliteQueue(config["queue"])
     enqueued = scan_inbox(config, queue)
     logger.info("Enqueued %d CSV file(s).", enqueued)
+    failed_before_run = {item.id for item in queue.list_items(statuses=(QueueStatus.FAILED,))}
 
     engine = Engine(max_retries=int(config["max_retries"]))
 
@@ -202,7 +209,9 @@ def main() -> None:
     )
 
     for failed_item in queue.list_items(statuses=(QueueStatus.FAILED,)):
-        _move_failed_file_safely(failed_item, config)
+        # An older failed item may share this path with a newer active input.
+        if failed_item.id not in failed_before_run:
+            _move_failed_file_safely(failed_item, config)
 
     _log_queue_summary(summary)
 

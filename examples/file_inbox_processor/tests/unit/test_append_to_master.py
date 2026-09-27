@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from rpacore import Engine, ProcessContext, Status, SystemException, Transaction
+from rpacore import BusinessException, Engine, ProcessContext, Status, SystemException, Transaction
 
 from steps.append_to_master import AppendToMaster
 
@@ -28,6 +28,7 @@ def _run(data, config):
 def _make_report(report_file="valid.csv"):
     return {
         "report_file": str(Path("/fake") / report_file),
+        "source_sha256": "a" * 64,
         "processed_report": {
             "branch_id": 101,
             "date": "2024-03-01",
@@ -66,7 +67,7 @@ def test_appends_header_only_once(tmp_path):
     assert not (master.parent / "master.csv.lock").exists()
 
 
-def test_idempotent_by_source_file(tmp_path):
+def test_idempotent_for_same_source_digest(tmp_path):
     master = tmp_path / "master.csv"
     for _ in range(3):
         tx = _run(_make_report("same.csv"), {"master_csv": str(master)})
@@ -75,6 +76,49 @@ def test_idempotent_by_source_file(tmp_path):
     with master.open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 1
+
+
+def test_legacy_master_migrates_without_accepting_unknown_replay(tmp_path):
+    master = tmp_path / "master.csv"
+    master.write_text(
+        "source_file,branch_id,date,revenue,headcount,revenue_per_headcount\n"
+        "old.csv,101,2024-03-01,100.00,2,50.00\n",
+        encoding="utf-8",
+    )
+
+    new_tx = _run(_make_report("new.csv"), {"master_csv": str(master)})
+    assert new_tx.status == Status.SUCCESSFUL
+    with master.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 2
+    assert rows[0] == {
+        "source_file": "old.csv", "source_sha256": "", "branch_id": "101",
+        "date": "2024-03-01", "revenue": "100.00", "headcount": "2",
+        "revenue_per_headcount": "50.00",
+    }
+    assert rows[1]["source_file"] == "new.csv"
+    assert rows[1]["source_sha256"] == "a" * 64
+    migrated_bytes = master.read_bytes()
+
+    replay_tx = _run(_make_report("old.csv"), {"master_csv": str(master)})
+    assert replay_tx.status == Status.FAILED
+    assert isinstance(replay_tx.failed_steps()[0].exceptions[-1], BusinessException)
+    assert master.read_bytes() == migrated_bytes
+
+
+def test_append_separates_unterminated_master_row(tmp_path):
+    master = tmp_path / "master.csv"
+    master.write_text(
+        "source_file,source_sha256,branch_id,date,revenue,headcount,revenue_per_headcount\n"
+        f"old.csv,{'b' * 64},101,2024-03-01,100.00,2,50.00",
+        encoding="utf-8",
+    )
+
+    assert _run(_make_report("new.csv"), {"master_csv": str(master)}).status == Status.SUCCESSFUL
+    assert _run(_make_report("later.csv"), {"master_csv": str(master)}).status == Status.SUCCESSFUL
+    with master.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["source_file"] for row in rows] == ["old.csv", "new.csv", "later.csv"]
 
 
 def test_master_read_error_fails_instead_of_appending_duplicate(tmp_path, monkeypatch):
@@ -125,6 +169,7 @@ def test_path_traversal_blocked(tmp_path):
     master = tmp_path / "master.csv"
     data = {
         "report_file": str(tmp_path / ".." / "escape.csv"),
+        "source_sha256": "a" * 64,
         "processed_report": {
             "branch_id": 101,
             "date": "2024-03-01",
