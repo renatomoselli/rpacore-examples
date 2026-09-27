@@ -3,13 +3,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rpacore import ProcessContext, Step, SystemException, get_logger
+from rpacore import BusinessException, ProcessContext, Step, SystemException, get_logger
 
 logger = get_logger(__name__)
 
 
 class LoadJsonFile(Step):
-    """Read and parse a JSON event log file from the inbox folder."""
+    """Read and parse a JSON event log file from the inbox folder.
+
+    A ``*.json`` inbox entry is a complete, published input: producers write
+    under a non-``.json`` name and rename into place. Unparseable content and
+    unsupported top-level values are therefore terminal business rejections,
+    not retryable system failures. Missing, unreadable, or otherwise failing
+    I/O stays a system failure.
+    """
 
     def execute(self, ctx: ProcessContext) -> None:
         current_file = ctx.require_state("current_file", str, action=self.name)
@@ -37,10 +44,11 @@ class LoadJsonFile(Step):
                 action=self.name,
                 code="json_event_log.input.missing_file",
             ) from exc
-        except json.JSONDecodeError as exc:
-            raise SystemException(
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise BusinessException(
                 f"Malformed JSON in {current_file}: {exc}",
                 action=self.name,
+                halts_remaining_steps=True,
                 code="json_event_log.input.malformed_json",
             ) from exc
         except OSError as exc:
@@ -58,9 +66,11 @@ class LoadJsonFile(Step):
         elif isinstance(data, list):
             events = data
         else:
-            raise SystemException(
+            raise BusinessException(
                 f"Expected JSON object or array in {current_file}, got {type(data).__name__}",
                 action=self.name,
+                halts_remaining_steps=True,
+                code="json_event_log.input.unsupported_document",
             )
 
         ctx.state["events"] = events

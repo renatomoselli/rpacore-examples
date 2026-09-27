@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from uuid import uuid4
 from rpacore import (
     ConfigField,
     Engine,
+    OutcomeCategory,
     ProcessContext,
     Status,
     SystemException,
@@ -89,15 +91,28 @@ def _make_error_report_tx(run_id: str, report_attempt: int = 1) -> Transaction:
     )
 
 
-def _run_error_report(engine: Engine, config: dict[str, Any], db_path: str, run_id: str) -> None:
+def _run_error_report(engine: Engine, config: dict[str, Any], db_path: str, run_id: str) -> bool:
+    """Publish and persist the run's error report; return whether both succeeded.
+
+    A publication or persistence failure is still recorded as a failed
+    ``error-report`` transaction, so the missing report stays auditable.
+    """
     error_tx = _make_error_report_tx(run_id, report_attempt=1)
     engine.run(ProcessContext(transaction=error_tx, config=config))
-    if _save_transaction_safely(error_tx, db_path, config):
-        return
+    persisted = _save_transaction_safely(error_tx, db_path, config)
+    if error_tx.status != Status.SUCCESSFUL:
+        logger.error("Error report was not published for run %s", run_id)
+        return False
+    if persisted:
+        return True
 
+    # The report is written, but its own transaction record is missing, so the
+    # batch is not fully durable.  Refresh the report so the missing record is
+    # audited, then report the failure to the caller.
     logger.warning("Refreshing error report after error-report transaction persistence failed")
     refreshed_error_tx = _make_error_report_tx(run_id, report_attempt=2)
     engine.run(ProcessContext(transaction=refreshed_error_tx, config=config))
+    return False
 
 
 def _validate_config(config: dict[str, object]) -> dict[str, object]:
@@ -122,7 +137,15 @@ def _validate_config(config: dict[str, object]) -> dict[str, object]:
         raise SystemException(f"Invalid config: {exc}", action="main") from exc
 
 
-def main() -> None:
+def main() -> int:
+    """Process the inbox batch and return the process exit code.
+
+    Exit 0 means every selected file has a durable outcome — a success or an
+    audited business rejection — and this run's error report was published and
+    its transaction persisted.  Any system failure, unresolved file, missing
+    file transaction record, or unpublished/unpersisted error report exits
+    nonzero, even when other outputs were produced.
+    """
     config = _validate_config(load_config(PROJECT_ROOT / "config.toml", require_file=True))
     configure_logger(level=str(config["log_level"]))
 
@@ -151,15 +174,16 @@ def main() -> None:
     if not json_files:
         logger.warning("No JSON files found in %s. Nothing to process.", inbox_dir)
         # Still run error report (will be empty)
-        _run_error_report(engine, config, db_path, run_id)
+        report_durable = _run_error_report(engine, config, db_path, run_id)
         logger.info("No files to process. Exiting.")
-        return
+        return 0 if report_durable else 1
 
     # --- One transaction per file ---
     successful = 0
     persisted_successful = 0
     failed = 0
     unresolved = 0
+    batch_incomplete = False
 
     for json_file in json_files:
         file_tx = Transaction(
@@ -188,6 +212,10 @@ def main() -> None:
         )
         persisted = _save_transaction_safely(file_tx, db_path, config)
 
+        if not persisted:
+            batch_incomplete = True
+            logger.error("No durable transaction record for %s", json_file.name)
+
         if file_tx.status == Status.SUCCESSFUL:
             successful += 1
             if persisted:
@@ -197,6 +225,8 @@ def main() -> None:
                 logger.warning("Processed but could not persist: %s", json_file.name)
         elif file_tx.status == Status.FAILED:
             failed += 1
+            if file_tx.outcome_category != OutcomeCategory.BUSINESS_FAILED:
+                batch_incomplete = True
             if failed_steps:
                 details = "; ".join(f"{s.name}({s.__class__.__name__})" for s in failed_steps)
                 logger.warning("File %s failed: %s", json_file.name, details)
@@ -204,15 +234,23 @@ def main() -> None:
                 logger.warning("File %s: %s", json_file.name, file_tx.status)
         else:
             unresolved += 1
+            batch_incomplete = True
             logger.warning("File %s unresolved: %s", json_file.name, file_tx.status)
 
     # --- Error report transaction ---
-    _run_error_report(engine, config, db_path, run_id)
+    report_durable = _run_error_report(engine, config, db_path, run_id)
+    if not report_durable:
+        batch_incomplete = True
 
     logger.info(
         "Batch complete. %d successful (%d persisted), %d failed, %d unresolved out of %d files.",
         successful, persisted_successful, failed, unresolved, len(json_files),
     )
+    if batch_incomplete:
+        logger.error("Batch %s did not reach a fully durable outcome", run_id)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

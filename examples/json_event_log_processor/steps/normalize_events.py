@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from rpacore import ProcessContext, Step, SystemException, get_logger
-from steps import SEVERITY_MAP
+from steps import SEVERITY_MAP, parse_timestamp
 
 logger = get_logger(__name__)
 
@@ -32,14 +32,10 @@ class NormalizeEvents(Step):
 
         timestamp_str = event["timestamp"]
         try:
-            normalized_ts_str = timestamp_str.replace("Z", "+00:00")
-            parsed_ts = datetime.fromisoformat(normalized_ts_str)
-            if parsed_ts.tzinfo is None:
-                parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
-            else:
-                parsed_ts = parsed_ts.astimezone(timezone.utc)
-            normalized_ts = parsed_ts.isoformat()
-        except (ValueError, AttributeError) as exc:
+            # Same parser ValidateEvents gates on, so an accepted value always
+            # normalizes; this guard only covers direct, unvalidated calls.
+            normalized_ts = parse_timestamp(timestamp_str).isoformat()
+        except (TypeError, ValueError) as exc:
             raise SystemException(
                 f"Failed to parse timestamp '{timestamp_str}': {exc}",
                 action=self.name,

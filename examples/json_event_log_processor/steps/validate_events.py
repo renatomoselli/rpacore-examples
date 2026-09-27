@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from rpacore import BusinessException, ProcessContext, Step
 
-from steps import ALLOWED_EVENT_TYPES
+from steps import ALLOWED_EVENT_TYPES, parse_timestamp
 
 REQUIRED_FIELDS = ("event_id", "event_type", "timestamp", "source")
 
@@ -19,6 +19,19 @@ class ValidateEvents(Step):
             halts_remaining_steps=True,
             code="json_event_log.validation.invalid_event",
         )
+
+    def _timestamp_is_acceptable(self, value: object) -> bool:
+        """Reject a truthy non-string or unparseable timestamp as bad input.
+
+        Sharing ``parse_timestamp`` with ``NormalizeEvents`` keeps the accepted
+        set identical, so a value that passes here cannot fail later as a
+        retryable system error.
+        """
+        try:
+            parse_timestamp(value)
+        except (TypeError, ValueError):
+            return False
+        return True
 
     def execute(self, ctx: ProcessContext) -> None:
         events = ctx.optional_state("events", list, None, action=self.name)
@@ -55,4 +68,11 @@ class ValidateEvents(Step):
                     f"Event at index {i} (id={event.get('event_id', 'unknown')}) "
                     f"has invalid event_type: {event['event_type']!r} "
                     f"(expected one of {ALLOWED_EVENT_TYPES})",
+                )
+            if not self._timestamp_is_acceptable(event["timestamp"]):
+                self._reject(
+                    ctx,
+                    f"Event at index {i} (id={event.get('event_id', 'unknown')}) "
+                    f"has invalid timestamp: {event['timestamp']!r} "
+                    f"(expected an ISO 8601 string)",
                 )

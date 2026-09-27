@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from rpacore import ProcessContext, SystemException, Transaction
+from rpacore import BusinessException, ProcessContext, SystemException, Transaction
 
 from steps.load_json_file import LoadJsonFile
 
@@ -53,12 +53,21 @@ class TestLoadJsonFile:
             step.execute(self.ctx)
         assert "File not found" in str(exc_info.value)
 
-    def test_raises_on_malformed_json(self) -> None:
+    def test_rejects_malformed_json_as_business_failure(self) -> None:
         self.test_file.write_text("{invalid json", encoding="utf-8")
         step = LoadJsonFile("load_json_file", 1)
-        with pytest.raises(SystemException) as exc_info:
+        with pytest.raises(BusinessException) as exc_info:
             step.execute(self.ctx)
         assert "Malformed JSON" in str(exc_info.value)
+        assert exc_info.value.code == "json_event_log.input.malformed_json"
+        assert exc_info.value.halts_remaining_steps is True
+
+    def test_rejects_invalid_utf8_as_malformed_json(self) -> None:
+        self.test_file.write_bytes(b"\xff")
+        with pytest.raises(BusinessException) as exc_info:
+            LoadJsonFile("load_json_file", 1).execute(self.ctx)
+        assert exc_info.value.code == "json_event_log.input.malformed_json"
+        assert exc_info.value.halts_remaining_steps is True
 
     def test_raises_on_no_current_file(self) -> None:
         self.transaction.state = {}
@@ -96,23 +105,16 @@ class TestLoadJsonFile:
         step.execute(self.ctx)
         assert self.ctx.state["events"] == [1, 2, 3]
 
-    def test_raises_on_scalar_json_value(self) -> None:
-        self.test_file.write_text(json.dumps("just a string"), encoding="utf-8")
+    @pytest.mark.parametrize(
+        "document",
+        ["just a string", 42, None, True],
+        ids=["string", "number", "null", "bool"],
+    )
+    def test_rejects_unsupported_top_level_value_as_business_failure(self, document) -> None:
+        self.test_file.write_text(json.dumps(document), encoding="utf-8")
         step = LoadJsonFile("load_json_file", 1)
-        with pytest.raises(SystemException) as exc_info:
+        with pytest.raises(BusinessException) as exc_info:
             step.execute(self.ctx)
         assert "Expected JSON object or array" in str(exc_info.value)
-
-    def test_raises_on_scalar_json_number(self) -> None:
-        self.test_file.write_text(json.dumps(42), encoding="utf-8")
-        step = LoadJsonFile("load_json_file", 1)
-        with pytest.raises(SystemException) as exc_info:
-            step.execute(self.ctx)
-        assert "Expected JSON object or array" in str(exc_info.value)
-
-    def test_raises_on_scalar_json_null(self) -> None:
-        self.test_file.write_text(json.dumps(None), encoding="utf-8")
-        step = LoadJsonFile("load_json_file", 1)
-        with pytest.raises(SystemException) as exc_info:
-            step.execute(self.ctx)
-        assert "Expected JSON object or array" in str(exc_info.value)
+        assert exc_info.value.code == "json_event_log.input.unsupported_document"
+        assert exc_info.value.halts_remaining_steps is True
