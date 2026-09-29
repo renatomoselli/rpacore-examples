@@ -217,6 +217,18 @@ def main() -> None:
     engine.run(ProcessContext(transaction=report_tx, config=config))
     save_transaction(report_tx, db_path=db_path)
 
+    # The report may already be published, but a run that could not persist its
+    # report outcome never completed, so it fails before the completion line,
+    # discrepancies or not.
+    if report_tx.status != Status.SUCCESSFUL:
+        detail = _last_failure_message(report_tx)
+        logger.error(
+            "Reconciliation report failed (%s)%s",
+            report_tx.status,
+            "" if detail == str(report_tx.status) else f": {detail}",
+        )
+        sys.exit(1)
+
     logger.info(
         "Reconciliation complete. matched=%d discrepancies=%d report=%s",
         matched,

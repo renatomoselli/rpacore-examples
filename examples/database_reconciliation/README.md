@@ -67,6 +67,28 @@ input CSV, and report paths must be non-empty and remain within this example
 directory. The report is published atomically, so a write failure leaves an
 existing report untouched.
 
+## Exit Codes
+
+`python main.py` exits 0 only when the report transaction completed
+successfully, its record is persisted, and no payment has a discrepancy. It
+exits 1 when:
+
+- setup fails, so no reconciliation is attempted;
+- the report transaction ends in any non-successful status — the failure is
+  logged and the process exits before any completion line, whether or not
+  payments also have discrepancies;
+- at least one payment has a discrepancy, after the report was published.
+
+A run with no internal payments is a completed run: it publishes a
+header-only report and exits 0.
+
+A report publication failure leaves the prior report in place and records the
+failed report attempt as a failed transaction, so the missing report stays
+auditable. A report that cannot be persisted raises the error out of
+`main.py`: the process exits nonzero without announcing completion, the already
+published report file is not rolled back, and no durable transaction records
+that attempt, so that run is auditable only through its exit code and log.
+
 The CSV keeps its domain `status` and `reason_code` values. Persisted payment
 transactions separately record their terminal outcome, retry disposition, and
 a stable failure code for operator inspection.
