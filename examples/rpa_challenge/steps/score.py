@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from rpacore import ProcessContext, Step, SystemException
 
@@ -16,6 +17,11 @@ class RecordScore(Step):
             # Use the specific CSS class selector — more reliable than checking body text,
             # which may not be rendered yet by Angular's change detection.
             page.wait_for_selector(".congratulations", timeout=get_timeout(ctx.config, "score_extraction"))
+
+            # Screenshot the final score page
+            screenshot_path = Path("final_score.png")
+            page.screenshot(path=str(screenshot_path), full_page=True)
+            print(f"Screenshot saved to {screenshot_path}")
 
             # Get the full page text directly
             body_text = page.text_content("body")
