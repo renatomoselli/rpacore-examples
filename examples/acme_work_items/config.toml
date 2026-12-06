@@ -18,3 +18,4 @@ action_timeout_ms = 10000
 db_path = "queue.db"
 lease_timeout = 30
 max_retries = 2
+retry_delay = 0

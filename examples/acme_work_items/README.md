@@ -47,7 +47,7 @@ From this directory:
 
 ```powershell
 python -m pip install -r requirements.txt
-python -m pip install "rpacore[keyring]>=0.3.0,<0.4.0"
+python -m pip install "rpacore[keyring]>=0.4.0,<0.5.0"
 python -m playwright install chromium
 ```
 
@@ -80,6 +80,10 @@ queue is stored separately in `queue.db`. A run-level summary is written
 atomically under `reports/` and persisted as its own transaction. Item-close
 screenshots are stored under `screenshots/`. All paths are resolved relative to
 this example directory.
+
+The `[queue]` table sets `retry_delay = 0`, overriding the v0.4 1-second
+default so a system-failed item retries in the same run. Removing it moves
+retries to a later run.
 
 Each summary describes queue claims handled by that invocation, not the
 cumulative contents of ACME or the local output directories. Each successful

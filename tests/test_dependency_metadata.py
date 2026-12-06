@@ -6,7 +6,7 @@ import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_ROOT = REPOSITORY_ROOT / "examples"
-RPACORE_REQUIREMENT = "rpacore>=0.3.0,<0.4.0"
+RPACORE_REQUIREMENT = "rpacore>=0.4.0,<0.5.0"
 REQUIREMENTS_FILES = (
     "acme_work_items/requirements.txt",
     "checkpoint_resume/requirements.txt",
@@ -29,7 +29,7 @@ def _requirement_lines(path: Path) -> list[str]:
     ]
 
 
-def test_all_examples_require_rpacore_v03() -> None:
+def test_all_examples_require_rpacore_v04() -> None:
     for relative_path in REQUIREMENTS_FILES:
         assert RPACORE_REQUIREMENT in _requirement_lines(
             EXAMPLES_ROOT / relative_path
@@ -61,6 +61,17 @@ def test_reader_documentation_has_no_previous_core_constraint() -> None:
         text = readme.read_text(encoding="utf-8")
         assert "rpacore>=0.2.0,<0.3.0" not in text, readme
         assert "rpacore[keyring]>=0.2.0,<0.3.0" not in text, readme
+        assert "rpacore>=0.3.0,<0.4.0" not in text, readme
+        assert "rpacore[keyring]>=0.3.0,<0.4.0" not in text, readme
+    assert "rpacore[keyring]>=0.4.0,<0.5.0" in (
+        EXAMPLES_ROOT / "acme_work_items/README.md"
+    ).read_text(encoding="utf-8")
+    for readme in (
+        EXAMPLES_ROOT / "checkpoint_resume/README.md",
+        EXAMPLES_ROOT / "json_event_log_processor/README.md",
+        EXAMPLES_ROOT / "windows_calculator/README.md",
+    ):
+        assert RPACORE_REQUIREMENT in readme.read_text(encoding="utf-8"), readme
 
 
 def test_root_readme_delegates_compatibility_to_example_requirements() -> None:

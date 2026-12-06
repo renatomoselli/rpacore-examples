@@ -66,6 +66,7 @@ def example_config(tmp_path: Path, acme_server: FakeAcmeServer) -> dict[str, obj
             "db_path": str(tmp_path / "queue.db"),
             "lease_timeout": 30,
             "max_retries": 0,
+            "retry_delay": 0,
         },
     }
 

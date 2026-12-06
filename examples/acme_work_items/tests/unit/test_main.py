@@ -261,7 +261,7 @@ def test_project_outcome_classifies_business_failure_without_full_state() -> Non
     }
     assert record["diagnostics"]["failed_step"] == "validate"
     assert record["diagnostics"]["error_type"] == "business_exception"
-    assert record["report_record"]["report_format_version"] == 2
+    assert record["report_record"]["report_format_version"] == 3
     assert "secret" not in record
 
 

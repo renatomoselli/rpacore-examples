@@ -250,7 +250,7 @@ def test_main_publishes_distinct_failed_and_resumed_report_records(
     failed = json.loads(failed_path.read_text(encoding="utf-8"))
     resumed = json.loads(resumed_path.read_text(encoding="utf-8"))
 
-    assert failed["report_format_version"] == resumed["report_format_version"] == 2
+    assert failed["report_format_version"] == resumed["report_format_version"] == 3
     assert failed["complete"] is resumed["complete"] is True
     assert failed["errors"] == resumed["errors"] == []
     assert failed["transaction"]["id"] == resumed["transaction"]["id"]

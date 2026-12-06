@@ -232,6 +232,7 @@ def test_stale_lease_is_reclaimed_by_next_worker(tmp_path):
             "db_path": str(tmp_path / "queue.db"),
             "lease_timeout": 1,
             "max_retries": 1,
+            "retry_delay": 0,
         }
     )
     item = QueueItem(
@@ -294,6 +295,7 @@ def test_main_retries_source_before_terminal_failed_file_disposition(tmp_path, m
             "db_path": str(tmp_path / "queue.db"),
             "lease_timeout": 30,
             "max_retries": 1,
+            "retry_delay": 0,
         },
     }
     original_execute = ReadReportFile.execute
@@ -341,6 +343,7 @@ def test_main_moves_terminal_business_failure_to_failed(tmp_path, monkeypatch):
             "db_path": str(tmp_path / "queue.db"),
             "lease_timeout": 30,
             "max_retries": 1,
+            "retry_delay": 0,
         },
     }
 
@@ -476,7 +479,7 @@ def test_retry_after_master_append_finishes_archive_without_duplicate(tmp_path, 
         "inbox_dir": str(inbox),
         "done_dir": str(tmp_path / "done"),
         "master_csv": str(tmp_path / "output" / "master.csv"),
-        "queue": {"db_path": str(tmp_path / "queue.db"), "lease_timeout": 30, "max_retries": 1},
+        "queue": {"db_path": str(tmp_path / "queue.db"), "lease_timeout": 30, "max_retries": 1, "retry_delay": 0},
     }
     queue = SqliteQueue(config["queue"])
     item = QueueItem(reference="branch-report-retry", payload={"file_path": str(source)})
@@ -529,6 +532,7 @@ def test_retry_resumes_same_bound_transaction_without_duplicate_append(tmp_path)
             "db_path": str(tmp_path / "queue.db"),
             "lease_timeout": 30,
             "max_retries": 1,
+            "retry_delay": 0,
         },
     }
     queue = SqliteQueue(config["queue"])
