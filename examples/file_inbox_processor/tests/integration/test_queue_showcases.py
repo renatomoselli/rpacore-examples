@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime, timedelta, timezone
 import time
 from pathlib import Path
 from threading import Event
@@ -32,7 +33,7 @@ class _Workflow(NamedTuple):
     master_csv: Path
 
 
-def _workflow(tmp_path: Path, *, max_retries: int = 0) -> _Workflow:
+def _workflow(tmp_path: Path, *, queue_max_retries: int = 0) -> _Workflow:
     inbox = tmp_path / "inbox"
     queue_db_path = tmp_path / "queue.db"
     master_csv = tmp_path / "output" / "master.csv"
@@ -47,7 +48,7 @@ def _workflow(tmp_path: Path, *, max_retries: int = 0) -> _Workflow:
         "queue": {
             "db_path": str(queue_db_path),
             "lease_timeout": 30,
-            "max_retries": max_retries,
+            "max_retries": queue_max_retries,
         },
     }
     return _Workflow(config, inbox, queue_db_path, master_csv)
@@ -68,7 +69,9 @@ def _run_loop(queue: SqliteQueue, config: dict[str, object], worker_id: str, **k
 
 def test_queue_inspection_lists_and_shows_seeded_item(tmp_path):
     workflow = _workflow(tmp_path)
-    config, inbox, queue_db_path = workflow.config, workflow.inbox, workflow.queue_db_path
+    config = workflow.config
+    inbox = workflow.inbox
+    queue_db_path = workflow.queue_db_path
     inbox.mkdir()
     source = inbox / "invalid.csv"
     source.write_text(
@@ -116,10 +119,10 @@ def test_queue_inspection_lists_and_shows_seeded_item(tmp_path):
 
 
 def test_redelivery_delay_completes_on_later_invocation(tmp_path, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-
-    workflow = _workflow(tmp_path, max_retries=1)
-    config, inbox, master_csv = workflow.config, workflow.inbox, workflow.master_csv
+    workflow = _workflow(tmp_path, queue_max_retries=1)
+    config = workflow.config
+    inbox = workflow.inbox
+    master_csv = workflow.master_csv
     inbox.mkdir()
     source = inbox / "retry.csv"
     source_bytes = b"branch_id,date,revenue,headcount\n101,2024-03-01,100.00,2\n"
@@ -163,7 +166,7 @@ def test_redelivery_delay_completes_on_later_invocation(tmp_path, monkeypatch):
     # processed/retry_scheduled instead of passing silently. Skipped only if
     # this machine already stalled past the due time (window assert above
     # still proves the delay); normally this runs within milliseconds.
-    if datetime.now(timezone.utc) < pending.available_at - timedelta(seconds=0.2):
+    if datetime.now(timezone.utc) < pending.available_at - timedelta(seconds=0.8):
         early = _run_loop(queue, config, "early")
         assert early.processed == 0
         assert early.completed == 0

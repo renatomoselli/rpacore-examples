@@ -63,15 +63,14 @@ def test_reader_documentation_has_no_previous_core_constraint() -> None:
         assert "rpacore[keyring]>=0.2.0,<0.3.0" not in text, readme
         assert "rpacore>=0.3.0,<0.4.0" not in text, readme
         assert "rpacore[keyring]>=0.3.0,<0.4.0" not in text, readme
-    assert "rpacore[keyring]>=0.4.0,<0.5.0" in (
-        EXAMPLES_ROOT / "acme_work_items/README.md"
-    ).read_text(encoding="utf-8")
-    for readme in (
-        EXAMPLES_ROOT / "checkpoint_resume/README.md",
-        EXAMPLES_ROOT / "json_event_log_processor/README.md",
-        EXAMPLES_ROOT / "windows_calculator/README.md",
+    for relative_path, required in (
+        ("acme_work_items/README.md", "rpacore[keyring]>=0.4.0,<0.5.0"),
+        ("checkpoint_resume/README.md", RPACORE_REQUIREMENT),
+        ("json_event_log_processor/README.md", RPACORE_REQUIREMENT),
+        ("windows_calculator/README.md", RPACORE_REQUIREMENT),
     ):
-        assert RPACORE_REQUIREMENT in readme.read_text(encoding="utf-8"), readme
+        readme = EXAMPLES_ROOT / relative_path
+        assert required in readme.read_text(encoding="utf-8"), readme
 
 
 def test_root_readme_delegates_compatibility_to_example_requirements() -> None:
