@@ -230,3 +230,52 @@ def test_doctor_missing_explicit_database_fails_without_creation(tmp_path, optio
     assert str(missing) not in result.stdout
     checks = {check["id"]: check for check in json.loads(result.stdout)["checks"]}
     assert checks[check_id]["status"] == "fail"
+
+
+def test_doctor_flags_mistyped_config_key(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        'transaction_db_path = "rpacore.db"\n[queue]\ndb_path = "queue.db"\nretry_dela = 1\n',
+        encoding="utf-8",
+    )
+
+    result = _run_doctor("--config", str(config_path), "--json", cwd=tmp_path)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["doctor_format_version"] == 1
+    checks = {check["id"]: check for check in payload["checks"]}
+    config_check = checks["project.config"]
+    assert config_check["status"] == "warning"
+    assert "queue.retry_delay" in config_check["summary"]
+    assert config_check["details"] == {
+        "advisories": [
+            {
+                "code": "possible_framework_key_typo",
+                "suggested_key": "queue.retry_delay",
+                "count": 1,
+            }
+        ]
+    }
+
+
+def test_doctor_accepts_correctly_spelled_queue_retry_delay(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        'transaction_db_path = "rpacore.db"\n[queue]\ndb_path = "queue.db"\nretry_delay = 1\n',
+        encoding="utf-8",
+    )
+
+    result = _run_doctor("--config", str(config_path), "--json", cwd=tmp_path)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["doctor_format_version"] == 1
+    checks = {check["id"]: check for check in payload["checks"]}
+    config_check = checks["project.config"]
+    assert config_check["status"] == "pass"
+    # A pass check carries no details at all, so no advisories key exists.
+    assert config_check["details"] == {}
+    assert "advisories" not in config_check["details"]
