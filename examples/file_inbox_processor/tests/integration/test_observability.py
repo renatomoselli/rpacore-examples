@@ -276,6 +276,4 @@ def test_doctor_accepts_correctly_spelled_queue_retry_delay(tmp_path):
     checks = {check["id"]: check for check in payload["checks"]}
     config_check = checks["project.config"]
     assert config_check["status"] == "pass"
-    # A pass check carries no details at all, so no advisories key exists.
     assert config_check["details"] == {}
-    assert "advisories" not in config_check["details"]

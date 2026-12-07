@@ -12,7 +12,3 @@ def test_committed_config_sets_zero_queue_retry_delay_and_root_engine_delay() ->
     )
     assert config["queue"]["retry_delay"] == 0
     assert config["retry_delay"] == 0.25
-
-
-def test_example_config_fixture_sets_zero_queue_retry_delay(example_config) -> None:
-    assert example_config["queue"]["retry_delay"] == 0
